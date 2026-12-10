@@ -75,6 +75,7 @@ jobs:
             fi
             sleep 0.5
           done
+          docker logs "$cid" >&2 || true
           test -n "$(docker exec "$cid" ss -tlnH 'sport = :22')"
         }
 
@@ -88,9 +89,9 @@ jobs:
           test -f /opt/yaded/skel/.p10k.zsh
           test ! -e /opt/oh-my-zsh/.git
           test ! -e /opt/nvm/.git
-          grep -q '/root/.local/bin' /etc/environment
-          grep -q 'LANG="en_US.UTF-8"' /etc/environment
-          grep -q 'LANG=en_US.UTF-8' /etc/default/locale
+          grep -qF "/root/.local/bin" /etc/environment
+          grep -qF "LANG=\"en_US.UTF-8\"" /etc/environment
+          grep -qF "LANG=en_US.UTF-8" /etc/default/locale
           clang --version
           node --version
           zsh --version
@@ -103,7 +104,8 @@ jobs:
         echo "Testing default password initialization and persistent host keys..."
         docker run -d --init --name "$C_DEFAULT" "$IMAGE"
         wait_for_sshd "$C_DEFAULT"
-        docker logs "$C_DEFAULT" | grep -q 'root password:'
+        DEFAULT_LOGS="$(docker logs "$C_DEFAULT" 2>&1)"
+        grep -q 'root password:' <<< "$DEFAULT_LOGS"
         docker exec "$C_DEFAULT" test -f /etc/.yaded_shadow_initialized
         docker exec "$C_DEFAULT" test ! -e /root/.ssh/.container_init.pwd
         docker exec "$C_DEFAULT" test -f /root/.yaded/ssh_host_keys/ssh_host_ed25519_key
