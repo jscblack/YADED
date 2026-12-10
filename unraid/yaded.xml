@@ -1,0 +1,23 @@
+<?xml version="1.0"?>
+<Container version="2">
+  <Name>YADED</Name>
+  <Repository>jscblack/yaded:latest</Repository>
+  <Registry>https://hub.docker.com/r/jscblack/yaded</Registry>
+  <Network>bridge</Network>
+  <Shell>zsh</Shell>
+  <Privileged>false</Privileged>
+  <Project>https://github.com/jscblack/YADED</Project>
+  <Overview>Yet Another Development Environment in Docker (Ubuntu 24.04 LTS) with OpenSSH, Zsh + Powerlevel10k, C/C++ (GCC, CMake, GDB, LLVM/Clang), Node.js LTS, Python/uv/uvx, tmux, and AI Agent CLI utilities (rg, fd, jq). Built for seamless VS Code Remote-SSH and persistent AI Agent development on Unraid.</Overview>
+  <Category>Tools: Productivity:</Category>
+  <ExtraParams>--init</ExtraParams>
+  <Icon>https://raw.githubusercontent.com/jscblack/YADED/main/favicon1.png</Icon>
+  <Description>Persistent remote SSH development container for VS Code Remote-SSH and AI Agent workflows. Built-in runtimes (/opt/nvm, /opt/oh-my-zsh) are decoupled from /root so mounting /root preserves AI Agent state (~/.claude, ~/.codex, ~/.gemini), ~/.vscode-server, shell history, dotfiles, and SSH host keys across container rebuilds.</Description>
+  <Config Name="SSH Port" Target="22" Default="2222" Mode="tcp" Description="Host port mapped to container SSH port 22." Type="Port" Display="always" Required="true" Mask="false">2222</Config>
+  <Config Name="Persistent Root Home (AI &amp; IDE State)" Target="/root" Default="/mnt/cache/appdata/yaded/root" Mode="rw" Description="Persists AI Agent history/configs (~/.claude, ~/.codex, ~/.gemini), ~/.vscode-server, ~/.zsh_history, ~/.local/bin, dotfiles, and SSH host keys. SSD Cache pool is strongly recommended for small-file I/O performance." Type="Path" Display="always" Required="true" Mask="false">/mnt/cache/appdata/yaded/root</Config>
+  <Config Name="Workspace Directory" Target="/root/workspace" Default="/mnt/cache/appdata/yaded/workspace" Mode="rw" Description="Code repositories and project files mounted at /root/workspace (sibling of root under appdata/yaded on SSD Cache for fast Git and build I/O)." Type="Path" Display="always" Required="false" Mask="false">/mnt/cache/appdata/yaded/workspace</Config>
+  <Config Name="SSH Public Key" Target="SSH_PUBLIC_KEY" Default="" Mode="" Description="Recommended: Your SSH public key (e.g. contents of ~/.ssh/id_ed25519.pub) for passwordless VS Code Remote-SSH across container rebuilds." Type="Variable" Display="always" Required="false" Mask="false"/>
+  <Config Name="Disable Password Auth" Target="DISABLE_PASSWORD_AUTH" Default="false" Mode="" Description="Set to true to allow SSH key login only (requires SSH_PUBLIC_KEY or existing authorized_keys)." Type="Variable" Display="always" Required="false" Mask="false">false</Config>
+  <Config Name="Root Password" Target="ROOT_PASSWORD" Default="" Mode="" Description="Optional fixed root password applied on container creation/rebuild. Leave empty to generate a random 16-character password in container logs." Type="Variable" Display="always" Required="false" Mask="true"/>
+  <Config Name="Timezone" Target="TZ" Default="Asia/Shanghai" Mode="" Description="Container timezone (e.g. Asia/Shanghai, UTC)." Type="Variable" Display="advanced" Required="false" Mask="false">Asia/Shanghai</Config>
+  <Config Name="Force Password Change on First Login" Target="FORCE_PASSWORD_CHANGE" Default="false" Mode="" Description="Set to true to expire initial password on first login (keep false for VS Code Remote-SSH)." Type="Variable" Display="advanced" Required="false" Mask="false">false</Config>
+</Container>

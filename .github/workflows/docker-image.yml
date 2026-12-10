@@ -2,6 +2,12 @@ name: Docker Image CI
 
 on:
   workflow_dispatch:
+    inputs:
+      push:
+        description: 'Push images to Docker Hub (uncheck for build + smoke test only)'
+        required: false
+        type: boolean
+        default: true
   #push:
   #  branches: [ "main" ]
   #pull_request:
@@ -17,7 +23,6 @@ jobs:
         # Keep these quoted so they are treated as strings, not floats
         # 26.04 disabled until its build issues are fixed
         ubuntu_version:
-          - '22.04'
           - '24.04'
           # - '26.04'
 
@@ -31,7 +36,127 @@ jobs:
     - name: Set up Docker Buildx
       uses: docker/setup-buildx-action@v4
 
+    - name: Build linux/amd64 for smoke test
+      uses: docker/build-push-action@v7
+      with:
+        context: ./
+        file: ./Dockerfile
+        builder: ${{ steps.buildx.outputs.name }}
+        platforms: linux/amd64
+        load: true
+        push: false
+        build-args: |
+          UBUNTU_VERSION=${{ matrix.ubuntu_version }}
+        tags: yaded:test-${{ matrix.ubuntu_version }}
+        cache-from: type=gha,scope=ubuntu-${{ matrix.ubuntu_version }}
+        cache-to: type=gha,scope=ubuntu-${{ matrix.ubuntu_version }},mode=max
+
+    - name: Smoke test image
+      shell: bash
+      run: |
+        set -euo pipefail
+        IMAGE="yaded:test-${{ matrix.ubuntu_version }}"
+        C_DEFAULT="yaded-smoke-default-${{ matrix.ubuntu_version }}"
+        C_KEY="yaded-smoke-key-${{ matrix.ubuntu_version }}"
+        C_PERSIST1="yaded-smoke-persist1-${{ matrix.ubuntu_version }}"
+        C_PERSIST2="yaded-smoke-persist2-${{ matrix.ubuntu_version }}"
+        SMOKE_ROOT="$(mktemp -d)"
+        cleanup() {
+          docker rm -f "$C_DEFAULT" "$C_KEY" "$C_PERSIST1" "$C_PERSIST2" >/dev/null 2>&1 || true
+          sudo rm -rf "$SMOKE_ROOT" 2>/dev/null || rm -rf "$SMOKE_ROOT" 2>/dev/null || true
+        }
+        trap cleanup EXIT
+
+        wait_for_sshd() {
+          local cid="$1"
+          for _ in $(seq 1 30); do
+            if [[ -n "$(docker exec "$cid" ss -tlnH 'sport = :22' 2>/dev/null)" ]]; then
+              return 0
+            fi
+            sleep 0.5
+          done
+          test -n "$(docker exec "$cid" ss -tlnH 'sport = :22')"
+        }
+
+        echo "Verifying installed toolchain binaries..."
+        docker run --rm --entrypoint /bin/bash "$IMAGE" -lc '
+          set -euo pipefail
+          for cmd in clang clang++ clangd cmake gcc gdb node npm npx zsh curl git ss rg fd jq less file tree rsync tmux htop ps python3 pip3 uv uvx; do
+            command -v "$cmd" >/dev/null || { echo "Missing command: $cmd" >&2; exit 1; }
+          done
+          test -f /opt/yaded/skel/.zshrc
+          test -f /opt/yaded/skel/.p10k.zsh
+          test ! -e /opt/oh-my-zsh/.git
+          test ! -e /opt/nvm/.git
+          grep -q '/root/.local/bin' /etc/environment
+          grep -q 'LANG="en_US.UTF-8"' /etc/environment
+          grep -q 'LANG=en_US.UTF-8' /etc/default/locale
+          clang --version
+          node --version
+          zsh --version
+          python3 --version
+          uv --version
+          rg --version
+          tmux -V
+        '
+
+        echo "Testing default password initialization and persistent host keys..."
+        docker run -d --init --name "$C_DEFAULT" "$IMAGE"
+        wait_for_sshd "$C_DEFAULT"
+        docker logs "$C_DEFAULT" | grep -q 'root password:'
+        docker exec "$C_DEFAULT" test -f /etc/.yaded_shadow_initialized
+        docker exec "$C_DEFAULT" test ! -e /root/.ssh/.container_init.pwd
+        docker exec "$C_DEFAULT" test -f /root/.yaded/ssh_host_keys/ssh_host_ed25519_key
+        docker exec "$C_DEFAULT" test -f /etc/ssh/sshd_config.d/20-yaded-hostkeys.conf
+
+        echo "Testing SSH_PUBLIC_KEY, DISABLE_PASSWORD_AUTH=true, and runtime TZ sync..."
+        TEST_PUBKEY="ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl ci-smoke-test"
+        docker run -d --init --name "$C_KEY" \
+          -e "SSH_PUBLIC_KEY=${TEST_PUBKEY}" \
+          -e "DISABLE_PASSWORD_AUTH=true" \
+          -e "TZ=UTC" \
+          "$IMAGE"
+        wait_for_sshd "$C_KEY"
+        test "$(docker exec "$C_KEY" stat -c '%a' /root/.ssh/authorized_keys)" = "600"
+        docker exec "$C_KEY" grep -qxF "$TEST_PUBKEY" /root/.ssh/authorized_keys
+        docker exec "$C_KEY" test -f /etc/ssh/sshd_config.d/10-yaded-auth.conf
+        docker exec "$C_KEY" grep -q '^PasswordAuthentication no$' /etc/ssh/sshd_config.d/10-yaded-auth.conf
+        test "$(docker exec "$C_KEY" cat /etc/timezone)" = "UTC"
+
+        echo "Testing /root persistence and container rebuild continuity..."
+        docker run -d --init --name "$C_PERSIST1" \
+          -v "${SMOKE_ROOT}:/root" \
+          -e "ROOT_PASSWORD=SmokeTestPassword123" \
+          "$IMAGE"
+        wait_for_sshd "$C_PERSIST1"
+        docker exec "$C_PERSIST1" test -f /root/.zshrc
+        docker exec "$C_PERSIST1" test -f /root/.p10k.zsh
+        docker exec "$C_PERSIST1" test -f /root/.bashrc
+        docker exec "$C_PERSIST1" node --version
+        docker exec "$C_PERSIST1" npm --version
+        docker exec "$C_PERSIST1" clang --version
+        docker exec "$C_PERSIST1" zsh -ic 'test "$ZSH" = "/opt/oh-my-zsh" && test "$NVM_DIR" = "/opt/nvm"' </dev/null
+        docker exec "$C_PERSIST1" bash -lc '
+          mkdir -p /root/.claude
+          printf "{\"session\":\"smoke\"}\n" > /root/.claude/history.jsonl
+          printf "\n# yaded-smoke-custom\n" >> /root/.zshrc
+        '
+        HOSTKEY_HASH1="$(docker exec "$C_PERSIST1" sha256sum /root/.yaded/ssh_host_keys/ssh_host_ed25519_key | awk '{print $1}')"
+        docker rm -f "$C_PERSIST1" >/dev/null
+
+        docker run -d --init --name "$C_PERSIST2" \
+          -v "${SMOKE_ROOT}:/root" \
+          -e "ROOT_PASSWORD=SmokeTestPassword123" \
+          "$IMAGE"
+        wait_for_sshd "$C_PERSIST2"
+        docker exec "$C_PERSIST2" grep -q '"session":"smoke"' /root/.claude/history.jsonl
+        docker exec "$C_PERSIST2" grep -qxF '# yaded-smoke-custom' /root/.zshrc
+        docker exec "$C_PERSIST2" test -f /etc/.yaded_shadow_initialized
+        HOSTKEY_HASH2="$(docker exec "$C_PERSIST2" sha256sum /root/.yaded/ssh_host_keys/ssh_host_ed25519_key | awk '{print $1}')"
+        test "$HOSTKEY_HASH1" = "$HOSTKEY_HASH2"
+
     - name: Login to Docker Hub
+      if: ${{ inputs.push }}
       uses: docker/login-action@v4
       with:
         username: ${{ secrets.DOCKER_HUB_USERNAME }}
@@ -39,6 +164,7 @@ jobs:
 
     - name: Generate image tags
       id: meta
+      if: ${{ inputs.push }}
       uses: docker/metadata-action@v6
       with:
         images: ${{ secrets.DOCKER_HUB_USERNAME }}/yaded
@@ -48,7 +174,8 @@ jobs:
           type=raw,value=ubuntu-${{ matrix.ubuntu_version }}
           type=raw,value=latest,enable=${{ matrix.ubuntu_version == '24.04' }}
 
-    - name: Build and push
+    - name: Build and push multi-arch
+      if: ${{ inputs.push }}
       uses: docker/build-push-action@v7
       with:
         context: ./
@@ -59,5 +186,5 @@ jobs:
         build-args: |
           UBUNTU_VERSION=${{ matrix.ubuntu_version }}
         tags: ${{ steps.meta.outputs.tags }}
-        cache-from: type=gha
-        cache-to: type=gha,mode=max
+        cache-from: type=gha,scope=ubuntu-${{ matrix.ubuntu_version }}
+        cache-to: type=gha,scope=ubuntu-${{ matrix.ubuntu_version }},mode=max
